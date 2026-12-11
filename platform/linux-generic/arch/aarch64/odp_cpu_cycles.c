@@ -30,7 +30,7 @@ int _odp_cpu_cycles_init_global(void)
 		return -1;
 	}
 
-	cpu_hz = odp_cpu_hz_max_id(0);
+	cpu_hz = odp_cpu_hz_max();
 	if (cpu_hz == 0) {
 		_ODP_ERR("CPU frequency not available\n");
 		return -1;
