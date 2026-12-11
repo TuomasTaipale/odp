@@ -8,6 +8,7 @@
 
 #include <odp/api/cpumask.h>
 #include <odp/api/init.h>
+#include <odp_config_internal.h>
 #include <odp_debug_internal.h>
 #include <odp_global_data.h>
 #include <odp_init_internal.h>
@@ -239,8 +240,14 @@ static int get_available_cpus(void)
 			return -1;
 	}
 
-	for (cpu = 0; cpu < CPU_SETSIZE - 1; cpu++) {
+	for (cpu = 0; cpu < CPU_SETSIZE; cpu++) {
 		if (CPU_ISSET(cpu, &cpuset)) {
+			if (odp_global_ro.num_cpus_installed >= CONFIG_NUM_CPU_IDS) {
+				_ODP_WARN("Limiting available CPUs to CONFIG_NUM_CPU_IDS (%d)\n",
+					  CONFIG_NUM_CPU_IDS);
+				break;
+			}
+
 			odp_global_ro.num_cpus_installed++;
 			odp_cpumask_set(&odp_global_ro.all_cpus, cpu);
 		}
@@ -263,60 +270,44 @@ static void init_default_control_cpumask(int worker_cpus_default)
 {
 	odp_cpumask_t *control_mask = &odp_global_ro.control_cpus;
 	odp_cpumask_t *worker_mask = &odp_global_ro.worker_cpus;
-	int i;
+	const odp_cpumask_t *all_cpus = &odp_global_ro.all_cpus;
+	int first = odp_cpumask_first(all_cpus);
+	int second = first >= 0 ? odp_cpumask_next(all_cpus, first) : -1;
+	int cpu;
 
 	/* (Bits for all available CPUs are SET in control cpumask) */
 
 	if (worker_cpus_default) {
-		/*
-		 * The worker cpumask was also unspecified...
-		 * If only one or two CPUs installed, use CPU 0 for control.
-		 * Otherwise leave it for the kernel and start with CPU 1.
-		 */
 		if (odp_global_ro.num_cpus_installed < 3) {
-			/*
-			 * If only two CPUS, use CPU 0 for control and
-			 * use CPU 1 for workers.
-			 */
-			odp_cpumask_clr(control_mask, 1);
+			if (second >= 0)
+				odp_cpumask_clr(control_mask, second);
 		} else {
-			/*
-			 * If three or more CPUs, reserve CPU 0 for kernel,
-			 * reserve CPU 1 for control, and
-			 * reserve remaining CPUs for workers
-			 */
-			odp_cpumask_clr(control_mask, 0);
-			for (i = 2; i < odp_global_ro.num_cpus_installed; i++)
-				if (odp_cpumask_isset(worker_mask, i))
-					odp_cpumask_clr(control_mask, i);
+			odp_cpumask_clr(control_mask, first);
+
+			cpu = odp_cpumask_first(worker_mask);
+			while (cpu >= 0) {
+				odp_cpumask_clr(control_mask, cpu);
+				cpu = odp_cpumask_next(worker_mask, cpu);
+			}
 		}
 	} else {
-		/*
-		 * The worker cpumask was specified so first ensure
-		 * the control cpumask does not overlap any worker CPUs
-		 */
-		for (i = 0; i < odp_global_ro.num_cpus_installed; i++)
-			if (odp_cpumask_isset(worker_mask, i))
-				odp_cpumask_clr(control_mask, i);
+		cpu = odp_cpumask_first(worker_mask);
+		while (cpu >= 0) {
+			odp_cpumask_clr(control_mask, cpu);
+			cpu = odp_cpumask_next(worker_mask, cpu);
+		}
 
-		/*
-		 * If only one or two CPUs installed,
-		 * ensure availability of CPU 0 for control threads
-		 */
 		if (odp_global_ro.num_cpus_installed < 3) {
-			odp_cpumask_set(control_mask, 0);
-			odp_cpumask_clr(control_mask, 1);
+			if (first >= 0)
+				odp_cpumask_set(control_mask, first);
+
+			if (second >= 0)
+				odp_cpumask_clr(control_mask, second);
 		} else {
-			/*
-			 * If three or more CPUs installed,
-			 * then use CPU 0 for control threads if
-			 * CPU 1 was allocated for workers - otherwise
-			 * use CPU 1 for control and don't use CPU 0
-			 */
-			if (odp_cpumask_isset(worker_mask, 1))
-				odp_cpumask_set(control_mask, 0);
+			if (odp_cpumask_isset(worker_mask, second))
+				odp_cpumask_set(control_mask, first);
 			else
-				odp_cpumask_clr(control_mask, 0);
+				odp_cpumask_clr(control_mask, first);
 		}
 	}
 }
@@ -331,42 +322,32 @@ static void init_default_worker_cpumask(int control_cpus_default)
 {
 	odp_cpumask_t *control_mask = &odp_global_ro.control_cpus;
 	odp_cpumask_t *worker_mask = &odp_global_ro.worker_cpus;
-	int i;
+	const odp_cpumask_t *all_cpus = &odp_global_ro.all_cpus;
+	int first = odp_cpumask_first(all_cpus);
+	int second = first >= 0 ? odp_cpumask_next(all_cpus, first) : -1;
+	int cpu;
 
 	/* (Bits for all available CPUs are SET in worker cpumask) */
 
 	if (control_cpus_default) {
-		/*
-		 * The control cpumask was also unspecified...
-		 * CPU 0 is only used for workers on uniprocessor systems
-		 */
 		if (odp_global_ro.num_cpus_installed > 1)
-			odp_cpumask_clr(worker_mask, 0);
+			odp_cpumask_clr(worker_mask, first);
 
 		if (odp_global_ro.num_cpus_installed > 2)
-			/*
-			 * If three or more CPUs, reserve CPU 0 for kernel,
-			 * reserve CPU 1 for control, and
-			 * reserve remaining CPUs for workers
-			 */
-			odp_cpumask_clr(worker_mask, 1);
+			odp_cpumask_clr(worker_mask, second);
 	} else {
-		/*
-		 * The control cpumask was specified so first ensure
-		 * the worker cpumask does not overlap any control CPUs
-		 */
-		for (i = 0; i < odp_global_ro.num_cpus_installed; i++)
-			if (odp_cpumask_isset(control_mask, i))
-				odp_cpumask_clr(worker_mask, i);
+		cpu = odp_cpumask_first(control_mask);
+		while (cpu >= 0) {
+			odp_cpumask_clr(worker_mask, cpu);
+			cpu = odp_cpumask_next(control_mask, cpu);
+		}
 
-		/*
-		 * If only one CPU installed, use CPU 0 for workers
-		 * even though it is used for control as well.
-		 */
-		if (odp_global_ro.num_cpus_installed < 2)
-			odp_cpumask_set(worker_mask, 0);
-		else
-			odp_cpumask_clr(worker_mask, 0);
+		if (odp_global_ro.num_cpus_installed < 2) {
+			if (first >= 0)
+				odp_cpumask_set(worker_mask, first);
+		} else {
+			odp_cpumask_clr(worker_mask, first);
+		}
 	}
 }
 
