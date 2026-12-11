@@ -355,9 +355,22 @@ int _odp_cpuinfo_parser(FILE *file, system_info_t *sysinfo)
 	var  = 0;
 	part = 0;
 	rev  = 0;
-	id   = 0;
+	id   = -1;
 
-	while (fgets(str, sizeof(str), file) != NULL && id < CONFIG_NUM_CPU_IDS) {
+	while (fgets(str, sizeof(str), file) != NULL) {
+		int cpu;
+
+		cur = strstr(str, "processor");
+		if (cur) {
+			if (sscanf(cur, "processor : %d", &cpu) == 1)
+				id = _odp_cpu_id_to_idx(sysinfo, cpu);
+
+			continue;
+		}
+
+		if (id < 0)
+			continue;
+
 		/* Parse line by line a block of cpuinfo */
 		cur = strstr(str, "CPU implementer");
 
@@ -419,8 +432,6 @@ int _odp_cpuinfo_parser(FILE *file, system_info_t *sysinfo)
 					  "Hz from config file\n", id, hz);
 				sysinfo->cpu_hz_max[id] = hz;
 			}
-
-			id++;
 		}
 	}
 
